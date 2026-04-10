@@ -15,8 +15,13 @@ API_PORT = 8484
 API_KEY = os.environ.get("MIND_LOOP_API_KEY", os.environ.get("SIFTER_API_KEY", ""))
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 
-# Claude model for comprehension and queries
+# Claude model for comprehension and main query generation
 MODEL = "claude-opus-4-6"
+
+# Mid-tier model used for pre-retrieval query rewriting. Runs on every
+# /api/query call — sonnet gives better synonym expansion and entity
+# extraction than haiku, at a small latency cost.
+QUERY_REWRITE_MODEL = "sonnet"
 
 # Rate limiting
 RATE_LIMIT_PER_MINUTE = 10
