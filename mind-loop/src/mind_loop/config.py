@@ -23,6 +23,18 @@ MODEL = "claude-opus-4-6"
 # extraction than haiku, at a small latency cost.
 QUERY_REWRITE_MODEL = "sonnet"
 
+# Cross-encoder reranker model. Set to None to disable reranking and
+# serve hybrid-search results directly. The default MS-MARCO MiniLM
+# model is ~90MB and runs in ~20ms per query/doc pair on CPU.
+RERANKER_MODEL: str | None = os.environ.get(
+    "MIND_LOOP_RERANKER_MODEL",
+    "cross-encoder/ms-marco-MiniLM-L-6-v2",
+) or None
+
+# How many candidates to pass into the reranker, and how many to keep.
+RERANKER_CANDIDATES = 50
+RERANKER_TOP_K = 12
+
 # Rate limiting
 RATE_LIMIT_PER_MINUTE = 10
 URL_DEDUP_WINDOW_MINUTES = 10
