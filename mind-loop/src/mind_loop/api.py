@@ -17,6 +17,7 @@ from pydantic import BaseModel, field_validator
 
 from mind_loop import config
 from mind_loop.models import QueueStatus
+from mind_loop.query_rewriter import ClaudeQueryRewriter, QueryRewrite
 from mind_loop.queue import LinkQueue
 from mind_vault.vault import Vault
 
@@ -96,13 +97,20 @@ class RateLimiter:
 # App factory
 # ---------------------------------------------------------------------------
 
-def create_app(db_path: Path, api_key: str, vault_dir: Path | None = None) -> FastAPI:
+def create_app(
+    db_path: Path,
+    api_key: str,
+    vault_dir: Path | None = None,
+    query_rewriter: ClaudeQueryRewriter | None = None,
+) -> FastAPI:
     """Create and configure the FastAPI application.
 
     Args:
         db_path: Path to SQLite database file.
         api_key: Expected value of X-API-Key header.
         vault_dir: Path to Obsidian vault (defaults to config.VAULT_DIR).
+        query_rewriter: Injected rewriter instance (for tests). Defaults to
+            a real ClaudeQueryRewriter using config.QUERY_REWRITE_MODEL.
 
     Returns:
         Configured FastAPI app instance.
@@ -111,6 +119,7 @@ def create_app(db_path: Path, api_key: str, vault_dir: Path | None = None) -> Fa
     queue = LinkQueue(db_path=db_path)
     vault = Vault(vault_dir or config.VAULT_DIR)
     rate_limiter = RateLimiter(limit=config.RATE_LIMIT_PER_MINUTE)
+    rewriter = query_rewriter or ClaudeQueryRewriter()
 
     # ------------------------------------------------------------------
     # Auth helper
@@ -201,16 +210,36 @@ def create_app(db_path: Path, api_key: str, vault_dir: Path | None = None) -> Fa
         """Answer a question using vault knowledge via Claude."""
         _require_auth(x_api_key)
 
-        # 1. Search vault for relevant notes
-        keywords = [w for w in body.question.split() if len(w) > 3]
-        relevant_notes = set()
-        for kw in keywords:
-            for result in vault.search(kw):
-                relevant_notes.add(result["title"])
+        # 1. Rewrite the question into structured search terms via Claude.
+        #    This is pre-retrieval prompt optimization — synonyms, paraphrases,
+        #    and entity extraction so vault.search actually finds relevant
+        #    notes even when the user's phrasing differs from the note titles.
+        rewrite: QueryRewrite = rewriter.rewrite(body.question)
+        logger.info(
+            "Query rewrite for %r: %d keywords, %d paraphrases, %d entities",
+            body.question[:80],
+            len(rewrite.keywords),
+            len(rewrite.paraphrases),
+            len(rewrite.entities),
+        )
 
-        # 2. Read the matched notes (limit to top 20 to fit context)
+        # 2. Search the vault with every rewritten term. Score each note by
+        #    the number of terms it hit, so notes matched by multiple terms
+        #    bubble to the top. Ties preserve insertion order.
+        note_scores: dict[str, int] = {}
+        for term in rewrite.search_terms:
+            for result in vault.search(term):
+                title = result["title"]
+                note_scores[title] = note_scores.get(title, 0) + 1
+
+        ranked_titles = sorted(
+            note_scores.items(), key=lambda kv: kv[1], reverse=True,
+        )
+        relevant_notes = [title for title, _ in ranked_titles[:20]]
+
+        # 3. Read the matched notes
         note_contents = []
-        for title in list(relevant_notes)[:20]:
+        for title in relevant_notes:
             content = vault.read_note(title)
             if content:
                 note_contents.append(f"## {title}\n{content}")
