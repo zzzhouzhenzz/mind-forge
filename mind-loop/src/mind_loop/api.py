@@ -237,7 +237,28 @@ def create_app(
         )
         relevant_notes = [title for title, _ in ranked_titles[:20]]
 
-        # 3. Read the matched notes
+        # 3. Zero-hit short-circuit: if the vault has nothing to say, don't
+        #    ask Claude to answer from empty context — it will hallucinate.
+        #    Return an honest "I don't know" with the rewritten search terms
+        #    so the caller can see what we looked for.
+        if not relevant_notes:
+            logger.info(
+                "Zero vault hits for %r (terms: %s) — returning empty answer",
+                body.question[:80],
+                rewrite.search_terms[:10],
+            )
+            searched = ", ".join(rewrite.search_terms[:10]) or "(no terms)"
+            return QueryResponse(
+                answer=(
+                    "I could not find any notes in your vault related to this "
+                    f"question. I searched for: {searched}. Try rephrasing, or "
+                    "ingest a relevant source first."
+                ),
+                citations=[],
+                model=config.MODEL,
+            )
+
+        # 4. Read the matched notes
         note_contents = []
         for title in relevant_notes:
             content = vault.read_note(title)
@@ -247,8 +268,8 @@ def create_app(
         # Also include vault index for broader context
         vault_context = vault.get_vault_context()
 
-        # 3. Build prompt
-        notes_block = "\n\n---\n\n".join(note_contents) if note_contents else "(no matching notes found)"
+        # 5. Build prompt
+        notes_block = "\n\n---\n\n".join(note_contents)
 
         conversation_context = ""
         if body.context:
