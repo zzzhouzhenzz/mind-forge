@@ -235,13 +235,14 @@ def create_app(
         ranked_titles = sorted(
             note_scores.items(), key=lambda kv: kv[1], reverse=True,
         )
-        relevant_notes = [title for title, _ in ranked_titles[:20]]
+        # Keep a smaller primary set so we have budget for graph expansion.
+        primary_titles = [title for title, _ in ranked_titles[:12]]
 
         # 3. Zero-hit short-circuit: if the vault has nothing to say, don't
         #    ask Claude to answer from empty context — it will hallucinate.
         #    Return an honest "I don't know" with the rewritten search terms
         #    so the caller can see what we looked for.
-        if not relevant_notes:
+        if not primary_titles:
             logger.info(
                 "Zero vault hits for %r (terms: %s) — returning empty answer",
                 body.question[:80],
@@ -258,18 +259,58 @@ def create_app(
                 model=config.MODEL,
             )
 
-        # 4. Read the matched notes
-        note_contents = []
-        for title in relevant_notes:
+        # 4. 1-hop graph expansion: pull in the direct [[wikilink]] neighbors
+        #    of the top primary notes so Claude sees related context, not just
+        #    isolated passages. Expansion is capped so a hub note with 30
+        #    outgoing links can't flood the prompt.
+        expansion_budget = 8
+        expanded_titles: list[str] = []
+        seen = set(primary_titles)
+        for title in primary_titles[:5]:  # only expand the strongest hits
+            if expansion_budget <= 0:
+                break
+            for linked in vault.follow_links(title):
+                if linked in seen:
+                    continue
+                seen.add(linked)
+                expanded_titles.append(linked)
+                expansion_budget -= 1
+                if expansion_budget <= 0:
+                    break
+
+        if expanded_titles:
+            logger.info(
+                "Graph expansion added %d neighbors: %s",
+                len(expanded_titles), expanded_titles[:5],
+            )
+
+        relevant_notes = primary_titles + expanded_titles
+
+        # 5. Read the matched notes. Primary notes get their own section,
+        #    expanded neighbors get a separate section so Claude knows which
+        #    hits were direct matches vs linked context.
+        primary_contents = []
+        for title in primary_titles:
             content = vault.read_note(title)
             if content:
-                note_contents.append(f"## {title}\n{content}")
+                primary_contents.append(f"## {title}\n{content}")
+
+        expanded_contents = []
+        for title in expanded_titles:
+            content = vault.read_note(title)
+            if content:
+                expanded_contents.append(f"## {title}\n{content}")
+
+        note_contents = primary_contents
 
         # Also include vault index for broader context
         vault_context = vault.get_vault_context()
 
-        # 5. Build prompt
+        # 6. Build prompt
         notes_block = "\n\n---\n\n".join(note_contents)
+        expanded_block = (
+            "\n\n---\n\n".join(expanded_contents) if expanded_contents else ""
+        )
 
         conversation_context = ""
         if body.context:
@@ -281,15 +322,25 @@ def create_app(
                     turns.append(f"Assistant: {turn['answer']}")
             conversation_context = "\n\n## Prior conversation\n" + "\n".join(turns)
 
+        related_section = (
+            f"\n\n## Related Notes (1-hop graph neighbors)\n{expanded_block}"
+            if expanded_block else ""
+        )
+
         prompt = f"""You are a knowledge assistant. Answer the user's question based on the vault notes provided.
 Ground your answer in the notes. Cite notes using [[Note Title]] syntax.
 If the notes don't contain enough information, say so honestly.
+
+The "Relevant Notes" section contains the primary matches for the question.
+The "Related Notes" section contains 1-hop graph neighbors — notes that are
+linked from the primary matches. Treat related notes as supporting context;
+prefer citing primary matches.
 
 ## Vault Index
 {vault_context}
 
 ## Relevant Notes
-{notes_block}
+{notes_block}{related_section}
 {conversation_context}
 
 ## Question
