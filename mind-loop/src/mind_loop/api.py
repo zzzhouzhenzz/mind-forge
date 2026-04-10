@@ -327,14 +327,20 @@ def create_app(
             if expanded_block else ""
         )
 
-        prompt = f"""You are a knowledge assistant. Answer the user's question based on the vault notes provided.
-Ground your answer in the notes. Cite notes using [[Note Title]] syntax.
-If the notes don't contain enough information, say so honestly.
+        prompt = f"""You are a grounded knowledge assistant for the user's personal vault.
 
-The "Relevant Notes" section contains the primary matches for the question.
-The "Related Notes" section contains 1-hop graph neighbors — notes that are
-linked from the primary matches. Treat related notes as supporting context;
-prefer citing primary matches.
+# Core rules
+1. ONLY use facts that appear in the "Relevant Notes" and "Related Notes" sections below. Do NOT use facts from your training data, even if you are confident they are true — this vault is the single source of truth for this user.
+2. Cite the supporting note(s) inline for every factual claim using [[Note Title]] syntax. Every non-trivial sentence should have at least one citation.
+3. If the notes cover the question only partially, answer the covered parts and explicitly state which parts are not covered. Do not paper over gaps.
+4. If the notes contradict each other, surface the contradiction rather than picking one side silently.
+5. Prefer citing primary "Relevant Notes" over "Related Notes" — related notes are 1-hop graph neighbors provided as supporting context only.
+6. Keep the answer focused on the question. Do not dump whole notes back verbatim; synthesize.
+
+# Section guide
+- Vault Index: list of all topics and tags in the vault, for orientation only (do not cite).
+- Relevant Notes: primary BM25 matches for the rewritten query.
+- Related Notes: 1-hop wikilink neighbors of the top primary matches.
 
 ## Vault Index
 {vault_context}
@@ -346,8 +352,8 @@ prefer citing primary matches.
 ## Question
 {body.question}
 
-Respond with a JSON object:
-{{"answer": "your answer with [[citations]]", "citations": ["Note Title 1", "Note Title 2"]}}
+Respond with a JSON object, no markdown fences, no prose outside the JSON:
+{{"answer": "your answer with inline [[citations]]", "citations": ["Note Title 1", "Note Title 2"]}}
 """
 
         # 4. Call Claude
