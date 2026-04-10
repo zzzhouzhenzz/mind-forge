@@ -19,6 +19,7 @@ from mind_loop import config
 from mind_loop.models import QueueStatus
 from mind_loop.query_rewriter import ClaudeQueryRewriter, QueryRewrite
 from mind_loop.queue import LinkQueue
+from mind_loop.reranker import RerankCandidate, Reranker
 from mind_vault.vault import Vault
 
 logger = logging.getLogger(__name__)
@@ -102,6 +103,8 @@ def create_app(
     api_key: str,
     vault_dir: Path | None = None,
     query_rewriter: ClaudeQueryRewriter | None = None,
+    reranker: Reranker | None = None,
+    embedder=None,
 ) -> FastAPI:
     """Create and configure the FastAPI application.
 
@@ -111,15 +114,24 @@ def create_app(
         vault_dir: Path to Obsidian vault (defaults to config.VAULT_DIR).
         query_rewriter: Injected rewriter instance (for tests). Defaults to
             a real ClaudeQueryRewriter using config.QUERY_REWRITE_MODEL.
+        reranker: Injected reranker instance (for tests). Defaults to a
+            Reranker wrapping config.RERANKER_MODEL. Pass Reranker() to
+            disable reranking entirely.
+        embedder: Optional embedder passed through to the underlying Vault
+            for tests that want deterministic dense retrieval without
+            loading sentence-transformers.
 
     Returns:
         Configured FastAPI app instance.
     """
     app = FastAPI(title="mind-loop-api")
     queue = LinkQueue(db_path=db_path)
-    vault = Vault(vault_dir or config.VAULT_DIR)
+    vault = Vault(vault_dir or config.VAULT_DIR, embedder=embedder)
     rate_limiter = RateLimiter(limit=config.RATE_LIMIT_PER_MINUTE)
     rewriter = query_rewriter or ClaudeQueryRewriter()
+    reranker_ = reranker if reranker is not None else Reranker(
+        model_name=config.RERANKER_MODEL,
+    )
 
     # ------------------------------------------------------------------
     # Auth helper
@@ -223,20 +235,53 @@ def create_app(
             len(rewrite.entities),
         )
 
-        # 2. Search the vault with every rewritten term. Score each note by
-        #    the number of terms it hit, so notes matched by multiple terms
-        #    bubble to the top. Ties preserve insertion order.
-        note_scores: dict[str, int] = {}
-        for term in rewrite.search_terms:
-            for result in vault.search(term):
+        # 2. First-stage retrieval: hybrid search (BM25 + dense, RRF fused).
+        #    We compose one retrieval string per rewritten facet and union
+        #    their hits via hit-count scoring so a note matched by multiple
+        #    facets bubbles above a note matched by just one.
+        first_stage_hits: dict[str, dict] = {}
+        hit_counts: dict[str, int] = {}
+        for term in rewrite.search_terms or [body.question]:
+            for result in vault.hybrid_search(
+                term, limit=config.RERANKER_CANDIDATES,
+            ):
                 title = result["title"]
-                note_scores[title] = note_scores.get(title, 0) + 1
+                first_stage_hits.setdefault(title, result)
+                hit_counts[title] = hit_counts.get(title, 0) + 1
+
+        # As a safety net for one-word / tokenizer-hostile questions where
+        # the rewriter produced nothing useful, also run the raw question
+        # through hybrid search.
+        for result in vault.hybrid_search(
+            body.question, limit=config.RERANKER_CANDIDATES,
+        ):
+            title = result["title"]
+            first_stage_hits.setdefault(title, result)
+            hit_counts.setdefault(title, 0)
+            hit_counts[title] += 1
 
         ranked_titles = sorted(
-            note_scores.items(), key=lambda kv: kv[1], reverse=True,
+            hit_counts.items(), key=lambda kv: kv[1], reverse=True,
         )
-        # Keep a smaller primary set so we have budget for graph expansion.
-        primary_titles = [title for title, _ in ranked_titles[:12]]
+        # 3. Second-stage rerank: cross-encoder over the (query, note-body)
+        #    pairs gives a much sharper ranking than first-stage fusion.
+        #    If the reranker is disabled / fails, this degrades to the
+        #    first-stage order.
+        rerank_candidates: list[RerankCandidate] = []
+        for title, _ in ranked_titles[: config.RERANKER_CANDIDATES]:
+            content = vault.read_note(title)
+            if not content:
+                continue
+            rerank_candidates.append(RerankCandidate(
+                title=title,
+                text=content,
+                meta={"title": title},
+            ))
+
+        reranked = reranker_.rerank(
+            body.question, rerank_candidates, top_k=config.RERANKER_TOP_K,
+        )
+        primary_titles = [r.title for r in reranked]
 
         # 3. Zero-hit short-circuit: if the vault has nothing to say, don't
         #    ask Claude to answer from empty context — it will hallucinate.
