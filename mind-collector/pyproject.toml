@@ -13,6 +13,7 @@ dependencies = [
     "yt-dlp>=2024.0.0",
     "beautifulsoup4>=4.12.0",
     "playwright>=1.40.0",
+    "x-session>=0.1.0",
 ]
 
 [project.optional-dependencies]
