@@ -18,6 +18,12 @@ from mind_collector.fetcher import FetchResult
 from mind_collector.xscraper.link_handler import LinkHandler
 from mind_collector.xscraper.models import XPost, XProfile, XThread
 from mind_collector.xscraper.parser import parse_profile_header, parse_tweet
+from mind_collector.xscraper.session import (
+    clear_session,
+    get_state_path,
+    has_session,
+    login as _do_login,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -94,13 +100,38 @@ class XScraper:
         else:
             raise ValueError(f"Cannot determine X URL type for: {url}")
 
+    @staticmethod
+    def login() -> None:
+        """Launch a visible browser for manual X login.
+
+        After login completes, session is saved to
+        ~/.mind-collector/x-session/state.json and reused automatically.
+        """
+        _do_login()
+
+    @staticmethod
+    def has_session() -> bool:
+        """Check if a saved X login session exists."""
+        return has_session()
+
+    @staticmethod
+    def clear_session() -> None:
+        """Delete the saved X session."""
+        clear_session()
+
     def _launch_page(self):
-        """Create a Playwright browser + page. Caller must close browser."""
+        """Create a Playwright browser + page. Caller must close browser.
+
+        If a saved session exists, loads it into the browser context so
+        X sees a logged-in user. Otherwise starts anonymous.
+        """
         from playwright.sync_api import sync_playwright
 
         pw = sync_playwright().start()
         browser = pw.chromium.launch(headless=self.headless)
-        context = browser.new_context(
+
+        state_path = get_state_path()
+        context_kwargs = dict(
             user_agent=(
                 "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -108,6 +139,11 @@ class XScraper:
             ),
             viewport={"width": 1280, "height": 900},
         )
+        if state_path:
+            context_kwargs["storage_state"] = str(state_path)
+            logger.info("Loading saved X session from %s", state_path)
+
+        context = browser.new_context(**context_kwargs)
         page = context.new_page()
         return pw, browser, page
 
@@ -139,7 +175,7 @@ class XScraper:
                 if self._check_login_wall(page):
                     raise RuntimeError(
                         "X requires authentication for this content. "
-                        "Login support not yet implemented."
+                        "Run XScraper.login() to save a session."
                     )
                 raise RuntimeError(f"No tweets found on {url} — page may require login or be empty.")
 
@@ -179,7 +215,7 @@ class XScraper:
                 if self._check_login_wall(page):
                     raise RuntimeError(
                         "X requires authentication for this content. "
-                        "Login support not yet implemented."
+                        "Run XScraper.login() to save a session."
                     )
                 raise RuntimeError(f"Could not load post at {url}")
 
