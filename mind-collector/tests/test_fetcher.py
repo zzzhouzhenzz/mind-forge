@@ -17,9 +17,14 @@ def test_detect_type_youtube():
     assert Fetcher.detect_type("https://youtu.be/abc123") == ContentType.YOUTUBE
 
 
+def test_detect_type_x_post():
+    assert Fetcher.detect_type("https://x.com/user/status/123") == ContentType.X_POST
+    assert Fetcher.detect_type("https://twitter.com/user") == ContentType.X_POST
+
+
 def test_detect_type_unsupported():
-    assert Fetcher.detect_type("https://x.com/user/status/123") == ContentType.UNSUPPORTED
     assert Fetcher.detect_type("https://example.com/image.png") == ContentType.UNSUPPORTED
+    assert Fetcher.detect_type("https://instagram.com/user") == ContentType.UNSUPPORTED
 
 
 def test_fallback_when_trafilatura_fails():
@@ -76,7 +81,7 @@ def test_fetch_youtube_success():
 
 def test_fetch_unsupported_type():
     fetcher = Fetcher()
-    result = fetcher.fetch("https://x.com/user/status/123")
+    result = fetcher.fetch("https://instagram.com/user/post/123")
     assert not result.success
     assert "unsupported" in result.error.lower()
 

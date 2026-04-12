@@ -23,6 +23,7 @@ class ContentType(Enum):
     ARTICLE = "article"
     PDF = "pdf"
     YOUTUBE = "youtube"
+    X_POST = "x_post"
     UNSUPPORTED = "unsupported"
 
 
@@ -39,8 +40,11 @@ class FetchResult:
 # Image and binary extensions that are not text content
 _UNSUPPORTED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".mp4", ".mp3", ".zip"}
 
-# Domains that are unsupported (social media, etc.)
-_UNSUPPORTED_DOMAINS = {"twitter.com", "x.com", "instagram.com", "tiktok.com"}
+# Domains that are unsupported (social media without scrapers)
+_UNSUPPORTED_DOMAINS = {"instagram.com", "tiktok.com"}
+
+# X/Twitter domains — handled by xscraper
+_X_DOMAINS = {"twitter.com", "x.com", "www.twitter.com", "www.x.com", "mobile.twitter.com"}
 
 _YOUTUBE_DOMAINS = {"youtube.com", "www.youtube.com", "youtu.be", "m.youtube.com"}
 
@@ -58,6 +62,9 @@ class Fetcher:
         if hostname in _YOUTUBE_DOMAINS:
             return ContentType.YOUTUBE
 
+        if hostname in _X_DOMAINS:
+            return ContentType.X_POST
+
         if hostname in _UNSUPPORTED_DOMAINS:
             return ContentType.UNSUPPORTED
 
@@ -70,7 +77,7 @@ class Fetcher:
 
         return ContentType.ARTICLE
 
-    def fetch(self, url: str) -> FetchResult:
+    def fetch(self, url: str, **kwargs) -> FetchResult:
         content_type = self.detect_type(url)
 
         if content_type == ContentType.UNSUPPORTED:
@@ -79,6 +86,9 @@ class Fetcher:
                 source_type=ContentType.UNSUPPORTED.value,
                 error=f"Unsupported content type for URL: {url}",
             )
+
+        if content_type == ContentType.X_POST:
+            return self._fetch_x(url, **kwargs)
 
         if content_type == ContentType.ARTICLE:
             result = self._fetch_article(url)
@@ -199,6 +209,36 @@ class Fetcher:
             return FetchResult(
                 success=False,
                 source_type=ContentType.PDF.value,
+                error=str(exc),
+            )
+
+    def _fetch_x(self, url: str, **kwargs) -> FetchResult:
+        """Fetch X/Twitter content via the xscraper module."""
+        try:
+            from mind_collector.xscraper.scraper import scrape_to_fetch_result
+            result = scrape_to_fetch_result(
+                url,
+                link_strategy=kwargs.get("link_strategy", "basic"),
+                headless=kwargs.get("headless", True),
+                max_posts=kwargs.get("max_posts", 50),
+                since=kwargs.get("since"),
+            )
+            if result.success and self.max_length and len(result.text) > self.max_length:
+                result.text = result.text[: self.max_length]
+                result.truncated = True
+            return result
+        except ImportError:
+            logger.error("Playwright not installed. Run: pip install playwright && playwright install chromium")
+            return FetchResult(
+                success=False,
+                source_type=ContentType.X_POST.value,
+                error="Playwright not installed. Run: pip install playwright && playwright install chromium",
+            )
+        except Exception as exc:
+            logger.error("X fetch failed for %s: %s", url, exc)
+            return FetchResult(
+                success=False,
+                source_type=ContentType.X_POST.value,
                 error=str(exc),
             )
 

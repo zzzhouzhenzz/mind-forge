@@ -12,6 +12,7 @@ dependencies = [
     "youtube-transcript-api>=1.0.0",
     "yt-dlp>=2024.0.0",
     "beautifulsoup4>=4.12.0",
+    "playwright>=1.40.0",
 ]
 
 [project.optional-dependencies]
