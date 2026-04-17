@@ -1,10 +1,10 @@
-"""X/Twitter session persistence — thin wrapper around web-session package.
+"""X/Twitter session persistence — thin wrapper around browser-cookie-jar package.
 
-All session logic lives in the standalone web-session package.
+All session logic lives in the standalone browser-cookie-jar package.
 This module re-exports the X handler API for backward compatibility.
 """
 
-from web_session.handlers.x import XHandler
+from browser_cookie_jar.handlers.x import XHandler
 
 _handler = XHandler()
 
